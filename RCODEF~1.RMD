@@ -1,0 +1,877 @@
+---
+title: "Predator foraging experiments"
+author: "Jessica L. Fraser"
+date: "2026-08-11"
+output:
+  html_document: default
+  pdf_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## **Setup** 
+
+This code assumes the user is working from an R project in a working directory containing the following files: "Data", "Code", and "Output". 
+
+```{r libraries}
+# data handling
+library(here) # save and access files
+library(tidyverse) # ggplot and some miscellaneous data handling functions
+library(data.table) # manipulating data
+
+# statistical analysis
+library(car) # type II Anova
+library(rstatix) # Games-Howell comparisons
+library(mgcv) # creating GAMs
+library(DHARMa) # checking assumptions of GAMs
+library(countreg) # making rootograms for evaluating goodness-of-fit
+library(marginaleffects) # generating model predictions from GAMs
+library(plotrix) # calculating standard error of the mean
+
+# data visualization
+library(viridis) # plotting colour-blind friendly figures
+library(mgcViz) # plotting GAMs, important for DHARMa
+library(gratia) # drawing figures of GAMs
+library(patchwork) # assembling multi-panel plots
+library(ggtext) # italicizing species names in figure labels
+library(scales) # adjusting figure legends
+library(cowplot) # adjusting legend positions
+
+# miscellaneous
+library(openxlsx) # writing data tables to Excel
+```
+
+```{r set-figure-parameters}
+# set viridis palettes
+viridis::viridis(5) # generate a colourblind-friendly palette that is assigned to the colour schemes below
+
+palette_predators <- c("#3B528BFF", "#5DC863FF", "#FDE725FF")
+palette_4 <- c("#440154FF", "#3B528BFF", "#5DC863FF", "#FDE725FF") # for all 4 treatments
+palette_5 <- c("#21908CFF", "#440154FF", "#3B528BFF", "#5DC863FF", "#FDE725FF") # for all 4 treatments plus baseline
+
+theme_set(theme_classic(base_size = 12)) # keep the default font for Windows, which is Arial
+
+# set plot labels
+labels_location <- c(
+  "heart",
+  "outer",
+  "off_plant"
+)
+
+labels_trt <- c(
+  "control" = "Control",
+  "H_axyridis" = "*H. axyridis*",
+  "C_maculata" = "*C. maculata*",
+  "E_americanus" = "*E. americanus*"
+)
+
+labels_pred <- c(
+  "H_axyridis" = "*H. axyridis*",
+  "C_maculata" = "*C. maculata*",
+  "E_americanus" = "*E. americanus*"
+)
+
+labels_complete <- c(
+  "control" = "Control",
+  "baseline" = "Baseline",
+  "H_axyridis" = "*H. axyridis*",
+  "C_maculata" = "*C. maculata*",
+  "E_americanus" = "*E. americanus*"
+)
+```
+
+
+
+```{r model-checking-function-with-DHARMa-and-rootogram}
+# to check residuals with DHARMa
+model.check <- function(model) {
+  models <- list(model)
+  lapply(models, function(i) {
+    x <- simulateResiduals(fittedModel = i, n = 1000)
+    testUniformity(x)
+    plotResiduals(x, rank = T)
+    testDispersion(x)
+    testOutliers(x, type = "bootstrap", nBoot = 1000) # DHARMa documentation recommends using bootstrap method to avoid inflated Type I error rates
+    testZeroInflation(x)
+    mod_frame <- model.frame(model)
+    plotResiduals(model, form = mod_frame$predator)
+    plotResiduals(model, form = mod_frame$leaf_relative)
+    draw(rootogram(model)) # from countreg rather than DHARMa. Used for evaluating goodness of fit
+  })
+}
+```
+
+## **Experiment 1 analysis**
+Note that "heart" as used in the dataset and code refers to the same part of the plant as "head" in the manuscript.
+
+```{r Exp1-data-import-and-summarizing}
+data_Exp1 <- fread(here("Data", "Predator foraging location data Experiment 1 R format.csv"),
+  colClasses = c(
+    "plant_id" = "factor",
+    "rep" = "character",
+    "temporal_rep_unique" = "factor",
+    "date" = "character",
+    "treatment" = "factor",
+    "treatment_desc" = "factor",
+    "leaves_removed" = "numeric",
+    "block" = "factor",
+    "spatial_block_unique" = "factor",
+    "plant" = "factor",
+    "leaf" = "character",
+    "leaves_code" = "integer",
+    "leaves_only" = "integer",
+    "leaf_incl_removed" = "numeric",
+    "apterae_nymphs" = "integer",
+    "alates" = "integer",
+    "architecture" = "factor",
+    "heart_start" = "factor",
+    "predator_ID" = "character",
+    "predator_mass_before" = "numeric",
+    "predator_found" = "character",
+    "predator_location_code" = "factor",
+    "predator_mass_after" = "numeric",
+    "comments" = "character"
+  )
+)
+
+### OMIT PRE-TEST AND UNUSUABLE PLANTS ###
+
+data_Exp1 <- data_Exp1[rep != "pretest"] # omit the pre-test
+
+data_Exp1 <- data_Exp1[plant_id != "rep2_16" & plant_id != "rep2_33" & plant_id != "rep3_30" & plant_id != "rep3_33"] # omit plants where the predator (C. maculata in all cases) escaped
+
+data_Exp1 <- data_Exp1[plant_id != "rep2_28"] # omit plant with suspected aphid contamination prior to inoculation
+
+data_Exp1 <- data_Exp1[plant_id != "rep3_26"] # omit due to data recording error
+
+data_Exp1 <- data_Exp1[plant_id != "rep4_17"] # This plant was sacrificed to take photos (see Figure 2)  to illustrate plant phenology. No aphid data were collected for it.
+
+### RELABEL COLUMNS AND ADD NEW COLUMNS ###
+
+setnames(data_Exp1, "treatment_desc", "predator")
+setnames(data_Exp1, "leaves_only", "leaf_number")
+
+data_Exp1 <- data_Exp1[predator == "Control_before", predator := "baseline"]
+data_Exp1 <- data_Exp1[predator == "Control_after", predator := "control"]
+
+data_Exp1$predator <- factor(data_Exp1$predator, levels = c("control", "baseline", "H_axyridis", "C_maculata", "E_americanus"), ordered = FALSE)
+
+data_Exp1 <- data_Exp1[, total_aphids := (apterae_nymphs + alates)]
+data_Exp1 <- data_Exp1[, heart_start_leaf := leaf_number[which.max(heart_start)], by = .(plant_id)] #heart_start is coded binary, 0-1, so the max value represents the first leaf of the heart 
+data_Exp1 <- data_Exp1[, leaf_relative := leaf_number - heart_start_leaf]
+
+predators_Exp1 <- data_Exp1[predator_location_code != 0] # summary data including only the leaf on which the predator was found for each plant
+predator_location_Exp1 <- predators_Exp1[architecture != "NA"] # a subset summary for only predators that were found on the plant, as opposed to on the soil or on the cylinder
+
+data_Exp1_trts <- data_Exp1[predator != "baseline"]
+data_Exp1_trts <- droplevels(data_Exp1_trts) # drop baseline from the level list to include only the experimental treatments
+
+### CREATE SUMMARY DATA ###
+
+# create summary data table by plant: predator location, id, and mass (take "max" value for all)
+# the summary includes only the aphids on numbered leaves on the plant, not in the cylinder or on the soil
+summary_Exp1 <- data_Exp1[leaves_code == 1, .(
+  apterae_nymphs = sum(apterae_nymphs),
+  alates = sum(alates),
+  total_aphids = sum(total_aphids),
+  rep = rep,
+  block = block,
+  treatment = treatment,
+  predator = predator,
+  total_leaves = max(leaf_number),
+  total_leaves_incl_rem = max(leaf_incl_removed),
+  heart_start_leaf = heart_start_leaf
+),
+by = c("plant_id")
+]
+
+summary_Exp1$predator <- factor(summary_Exp1$predator, levels = c("baseline", "control", "H_axyridis", "C_maculata", "E_americanus"), ordered = TRUE)
+summary_Exp1 <- unique(summary_Exp1) # remove duplicate rows
+```
+
+__Predator treatments__
+The "baseline" level of the "predator" factor exists to provide a baseline showing how many aphids were present when the predators were added. It is not a true treatment in the experiment, so it is not included in the following analysis. It will be compared further down against the experiment control, i.e. "control," to help in interpreting the results. 
+
+__Duplicate numbering:__
+Some plants were accidentally labeled with the same numbers. Letters have been added to distinguish them.
+
+rep1_12a and rep1_12b were both in the predator-free control ("control after"), so mixing them up will not affect the data analysis.
+
+rep1_20a and rep1_20b were both in the *H. axyridis* treatment. All the aphid density data and predator position data is still reliable, but we do not know the starting mass of the two predators (since we don't know which is which) and therefore these two are omitted from the predator mass change figure (Figure S2).
+
+__Predator location codes:__
+NA = no predator, 1 = found at this leaf, 2 = lost
+
+__Leaves removed__
+The variable leaves_removed in the original dataset includes the cotyledons, so the number of true leaves removed is the listed value minus 2.
+
+```{r Exp1-aphid densities-and-leaf-numbers-variability-plots}
+aphids_boxplot_Exp1_alltrts <- ggplot(
+  summary_Exp1,
+  aes(
+    x = predator,
+    y = total_aphids,
+    fill = predator
+  )
+) +
+  geom_boxplot() +
+  stat_summary(fun = "mean", geom = "point", shape = 23, size = 3, colour = "white", fill = "black") +
+  scale_fill_discrete("", labels = labels_complete, type = palette_5) +
+  scale_x_discrete(labels = labels_complete) +
+  ylab("Aphids per plant") +
+  xlab("") +
+  theme(axis.text.x = element_blank(), axis.ticks.x = element_blank(), legend.text = element_markdown(), legend.position = "bottom") +
+  coord_cartesian(ylim = c(0, 650)) +
+  guides(fill = guide_legend(nrow = 2))
+
+aphids_boxplot_legend <- get_legend(aphids_boxplot_Exp1_alltrts)
+
+aphids_boxplot_Exp1_alltrts
+```
+
+```{r Exp1-predator-leaf-anova}
+# leaf_relative ~ treatment_desc, using Type II Anova
+found_predators_Exp1 <- predator_location_Exp1[predator_location_code == 1 & architecture != "off_plant"]
+
+leaf_rel_anova <- Anova(mod = lm(leaf_relative ~ predator, data = found_predators_Exp1), type = 2)
+plot(lm(leaf_relative ~ predator, data = found_predators_Exp1)) # variances do not look equal
+
+oneway.test(leaf_relative ~ predator, data = found_predators_Exp1, var.equal = FALSE) # Welch's ANOVA for unequal variances
+games_howell_test(data = found_predators_Exp1, leaf_relative ~ predator) # post-hoc tests
+```
+
+```{r Exp1-predator-location-plot}
+pred_leaf_rel_boxplot_Exp1 <- ggplot(
+  predator_location_Exp1[predator_location_code == 1 & architecture != "off_plant"],
+  aes(
+    x = predator,
+    y = leaf_relative,
+    fill = predator
+  )
+) +
+  geom_boxplot() +
+  stat_summary(fun = "mean", geom = "point", shape = 23, size = 4, colour = "white", fill = "black") +
+  xlab("") +
+  ylab("Relative leaf number") +
+  scale_fill_discrete("", labels = labels_pred, type = palette_predators) +
+  scale_x_discrete(labels = labels_pred) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  coord_cartesian(ylim = c(-10, 15)) +
+  annotate(geom = "text", x = 1, y = c(10), label = c("a")) +
+  annotate(geom = "text", x = 2, y = c(10), label = c("a")) +
+  annotate(geom = "text", x = 3, y = c(15), label = c("b")) +
+  theme(legend.text = element_markdown(), legend.position = "bottom", axis.text.x = element_blank(), axis.ticks.x = element_blank()) +
+  guides(colour = guide_legend(nrow = 1))
+
+pred_leaf_rel_boxplot_legend <- get_legend(pred_leaf_rel_boxplot_Exp1) # get legend to assemble later with patchwork
+
+pred_leaf_rel_boxplot_Exp1
+```
+
+```{r Exp1-predator-mass-increase}
+mass_data_Exp1 <- predators_Exp1[predator_location_code == 1 &
+  plant_id != "rep1_20a" &
+  plant_id != "rep1_20b"] # we don't know the mass change for these two, as explained above
+mass_data_Exp1 <- mass_data_Exp1[, mass_increase := (predator_mass_after - predator_mass_before)]
+mass_data_Exp1[mass_increase < 0] # this shows that rep1_6 and rep4_26 had a decrease in mass; see comments below
+
+mass_data_Exp1 <- mass_data_Exp1[, mass_increase_mg_round := round(mass_increase * 1000, digits = 1)] # convert mass to mg
+
+mass_data_Exp1 <- mass_data_Exp1[plant_id != "rep1_6" & plant_id != "rep1_10"] # omit predators with suspected measurement errors for mass; see comments below
+
+absolute_mass_inc_Exp1 <- ggplot(
+  mass_data_Exp1,
+  aes(
+    x = predator,
+    y = mass_increase
+  )
+) +
+  geom_boxplot()
+
+mass_data_Exp1 <- mass_data_Exp1[, mass_percent_inc := round(((predator_mass_after - predator_mass_before) / predator_mass_before * 100), digits = 0)]
+
+mass_inc_plot_Exp1 <- ggplot(
+  mass_data_Exp1,
+  aes(
+    x = predator,
+    y = mass_percent_inc,
+    fill = predator
+  )
+) +
+  geom_boxplot() +
+  stat_summary(fun = "mean", geom = "point", shape = 23, size = 4, colour = "white", fill = "black") +
+  scale_fill_discrete("", labels = labels_pred, type = palette_predators) +
+  scale_x_discrete(labels = labels_pred) +
+  theme(legend.position = "bottom", legend.text = element_markdown(), axis.text.x = element_blank(), axis.ticks.x = element_blank()) +
+  ylab("% mass increase") +
+  xlab("") +
+  coord_cartesian(ylim = c(0, 450)) +
+  guides(colour = guide_legend(nrow = 1))
+
+mass_inc_plot_legend <- get_legend(mass_inc_plot_Exp1)
+
+mass_inc_plot_Exp1
+
+mass_data_Exp1 <- mass_data_Exp1[, mass_before_mg := 1000 * predator_mass_before]
+mass_data_Exp1[, .(mean_mass = mean(mass_before_mg), standard_deviation = sd(mass_before_mg)), by = c("predator")]
+```
+
+rep1_6 and rep4_26 show a decrease in mass.
+
+For rep1_6, the mass of the E. americanus larva decreases from 0.01027 g  to 0.00281 g. I confirmed on the original paper data sheets that this was not a data entry error. 0.00281 g is substantially smaller than even the smallest E. americanus larva used at the start of the experiment. This can only be explained by a weighing error or an error in recording the data on the physical datasheet, so this larva is omitted.
+
+For rep4_26, the mass decreases from 0.01219 g to 0.01170 g, but both the starting and ending masses are within a plausible range for this species, and while a decrease in mass is unexpected, I do not have cause to suspect an error is involved. This larva is included.
+
+Additionally, rep1_10 has a biologically impossible mass increase: the final mass reported (0.0642 g) is much greater than any mass an L4 H. axyridis could reach. It has to be a measurement or data recording error, so this larva is omitted.
+
+
+
+```{r Exp1-GAM-for-predator-effects-on-aphid-distribution}
+GAM_Exp1_temporal <- gam(total_aphids ~ predator + s(leaf_relative, k = 20) + s(leaf_relative, by = predator, k = 20) + s(temporal_rep_unique, bs = "re") + s(plant_id, bs = "re"), family = nb, data = data_Exp1_trts[leaf_number != "NA"], method = "REML", optimizer = "efs")
+gam.check(GAM_Exp1_temporal)
+model.check(GAM_Exp1_temporal)
+summary(GAM_Exp1_temporal)
+
+avg_comp_Exp1_temporal <- avg_comparisons(GAM_Exp1_temporal, type = "response", comparison = "ratio", variables = list(predator = "pairwise"), by = "leaf_relative", exclude = "s(plant_id)", hypothesis = 1)
+avg_comp_Exp1_temporal_DT <- as.data.table(avg_comp_Exp1_temporal)
+```
+
+```{r plot-Exp1-GAM-predictions}
+GAM_Exp1_predictions_plot_temporal <- plot_predictions(GAM_Exp1_temporal, condition = c("leaf_relative", "predator"), type = "response", points = 0.4) +
+  scale_colour_manual(values = palette_4, labels = labels_trt) +
+  scale_fill_manual(values = palette_4, guide = "none") +
+  xlab("") +
+  ylab("Aphids per leaf") +
+  labs(colour = "") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  guides(fill = "none") +
+  theme(legend.position = "bottom", legend.text = element_markdown()) +
+  guides(colour = guide_legend(nrow = 1)) +
+  coord_cartesian(ylim = c(0, 175), xlim = c(-10, 18)) +
+  scale_x_continuous(breaks = c(-10, -5, 0, 5, 10, 15))
+
+predictions_plot_temporal_legend <- get_legend(GAM_Exp1_predictions_plot_temporal)
+
+GAM_Exp1_predictions_plot_temporal
+```
+
+```{r plot-avg-comparisons-Exp1}
+### Comparisons of each predator vs the control in left column; comparisons of each predator vs each other predator in right column. C. maculata in top row, H. axyridis in middle row, E americanus in bottom row. ###
+
+avg_comp_Exp1_temporal_DT[contrast == "mean(H_axyridis) / mean(control)" & p.value < 0.05]
+# significant zones in terms of leaf_relative: -1 to 1 inclusive
+
+haxy_vs_ctrl_Exp1 <- ggplot(
+  avg_comp_Exp1_temporal_DT[contrast == "mean(H_axyridis) / mean(control)"],
+  aes(x = leaf_relative, y = estimate)
+) +
+  geom_line(linewidth = 1) +
+  geom_ribbon(aes(ymin = conf.low, ymax = conf.high), alpha = 0.3) +
+  geom_hline(yintercept = 1, linetype = "dashed") +
+  ggtitle("A) *H. axyridis* / Control") +
+  annotate(xmin = c(-1.5), xmax = c(1.5), ymin = -Inf, ymax = Inf, fill = "cyan", alpha = 0.2, geom = "rect") +
+  geom_vline(xintercept = c(-1.5, 1.5), linetype = "dotted") +
+  xlab("") +
+  ylab("Ratio of aphids per leaf") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  theme(plot.title = element_markdown(hjust = 0.05))
+
+haxy_vs_ctrl_Exp1
+
+avg_comp_Exp1_temporal_DT[contrast == "mean(C_maculata) / mean(H_axyridis)" & p.value < 0.05] # significant zones at leaf_relative 12-17 inclusive
+
+cmac_vs_haxy_Exp1 <- ggplot(
+  avg_comp_Exp1_temporal_DT[contrast == "mean(C_maculata) / mean(H_axyridis)"],
+  aes(x = leaf_relative, y = estimate)
+) +
+  geom_line(linewidth = 1) +
+  geom_ribbon(aes(ymin = conf.low, ymax = conf.high), alpha = 0.3) +
+  geom_hline(yintercept = 1, linetype = "dashed") +
+  ggtitle("B) *C. maculata* / *H. axyridis*") +
+  annotate(xmin = c(11.5), xmax = c(17.5), ymin = -Inf, ymax = Inf, fill = "cyan", alpha = 0.2, geom = "rect") +
+  geom_vline(xintercept = c(11.5, 17.5), linetype = "dotted") +
+  ylab("") +
+  xlab("") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  theme(plot.title = element_markdown(hjust = 0.05))
+
+cmac_vs_haxy_Exp1
+
+avg_comp_Exp1_temporal_DT[contrast == "mean(C_maculata) / mean(control)" & p.value < 0.05]
+# significant zones in terms of leaf_relative: 12 to 17 inclusive
+
+cmac_vs_ctrl_Exp1 <- ggplot(
+  avg_comp_Exp1_temporal_DT[contrast == "mean(C_maculata) / mean(control)"],
+  aes(x = leaf_relative, y = estimate)
+) +
+  geom_line(linewidth = 1) +
+  geom_ribbon(aes(ymin = conf.low, ymax = conf.high), alpha = 0.3) +
+  geom_hline(yintercept = 1, linetype = "dashed") +
+  ggtitle("C) *C. maculata* / Control") +
+  annotate(xmin = c(11.5), xmax = c(17.5), ymin = -Inf, ymax = Inf, fill = "cyan", alpha = 0.2, geom = "rect") +
+  geom_vline(xintercept = c(11.5, 17.5), linetype = "dotted") +
+  xlab("Relative leaf number") +
+  ylab("Ratio of aphids per leaf") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  theme(plot.title = element_markdown(hjust = 0.05))
+
+cmac_vs_ctrl_Exp1
+
+avg_comp_Exp1_temporal_DT[contrast == "mean(E_americanus) / mean(C_maculata)" & p.value < 0.05] # significant zones at leaf_relative 4-6 inclusive
+
+eame_vs_cmac_Exp1 <- ggplot(
+  avg_comp_Exp1_temporal_DT[contrast == "mean(E_americanus) / mean(C_maculata)"],
+  aes(x = leaf_relative, y = estimate)
+) +
+  geom_line(linewidth = 1) +
+  geom_ribbon(aes(ymin = conf.low, ymax = conf.high), alpha = 0.3) +
+  geom_hline(yintercept = 1, linetype = "dashed") +
+  ggtitle("D) *E. americanus* / *C. maculata*") +
+  annotate(xmin = c(3.5), xmax = c(6.5), ymin = -Inf, ymax = Inf, fill = "cyan", alpha = 0.2, geom = "rect") +
+  geom_vline(xintercept = c(3.5, 6.5), linetype = "dotted") +
+  xlab("Relative leaf number") +
+  ylab("") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  theme(plot.title = element_markdown(hjust = 0.05))
+
+eame_vs_cmac_Exp1
+
+avg_comp_Exp1_temporal_DT[contrast == "mean(E_americanus) / mean(control)" & p.value < 0.05]
+# significant zones in terms of leaf_relative: none
+
+eame_vs_ctrl_Exp1 <- ggplot(
+  avg_comp_Exp1_temporal_DT[contrast == "mean(E_americanus) / mean(control)"],
+  aes(x = leaf_relative, y = estimate)
+) +
+  geom_line(linewidth = 1) +
+  geom_ribbon(aes(ymin = conf.low, ymax = conf.high), alpha = 0.3) +
+  geom_hline(yintercept = 1, linetype = "dashed") +
+  ggtitle("E) *E. americanus* / Control") +
+  xlab("Relative leaf number") +
+  ylab("Ratio of aphids per leaf") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  theme(plot.title = element_markdown(hjust = 0.05))
+
+eame_vs_ctrl_Exp1
+
+avg_comp_Exp1_temporal_DT[contrast == "mean(E_americanus) / mean(H_axyridis)" &
+  p.value < 0.05] # significant zones: none
+
+eame_vs_haxy_Exp1 <- ggplot(
+  avg_comp_Exp1_temporal_DT[contrast == "mean(E_americanus) / mean(H_axyridis)"],
+  aes(x = leaf_relative, y = estimate)
+) +
+  geom_line(linewidth = 1) +
+  geom_ribbon(aes(ymin = conf.low, ymax = conf.high), alpha = 0.3) +
+  geom_hline(yintercept = 1, linetype = "dashed") +
+  ggtitle("F) *E. americanus* / *H. axyridis*") +
+  xlab("Relative leaf number") +
+  xlab("") +
+  ylab("") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  theme(plot.title = element_markdown(hjust = 0.05))
+
+eame_vs_haxy_Exp1
+```
+
+The rectangles in these plots are specified so as to be centered on the start/endpoints and extends to 0.5 between the value and the next larger/smaller value. This is to represent a discrete (integer) value on a continuous axis.
+
+## **Experiment 2 analysis**
+
+predator_location_code: 0 = NA (control), 1 = found, 2 = found but do not use for location (found after counting aphids, location on the plant/cylinder unknown, but definitely belongs to this plant), 3 = found but as prepupa or was third instar at start, 4 = dead or missing entirely 
+
+```{r Exp2-data-import-and-summarizing}
+data_Exp2 <- fread(here("Data", "Predator foraging location data Experiment 2 R format.csv"),
+  colClasses = c(
+    "plant_unique_id" = "factor",
+    "plant_id" = "factor",
+    "rep" = "factor",
+    "date" = "Date",
+    "treatment_desc" = "factor",
+    "leaf" = "character",
+    "leaves_code" = "numeric",
+    "leaves_only" = "numeric",
+    "apterae_nymphs" = "numeric",
+    "alates" = "numeric",
+    "architecture" = "factor",
+    "heart_start_qual" = "character",
+    "heart_start" = "factor",
+    "predator_ID" = "character",
+    "predator_unique_id" = "factor",
+    "predator_mass_before" = "numeric",
+    "predator_found" = "character",
+    "predator_location_code" = "factor",
+    "predator_mass_after" = "numeric",
+    "comments" = "character"
+  )
+)
+
+### OMIT PRE-TEST AND UNUSUABLE PLANTS ###
+data_Exp2 <- data_Exp2[rep != "pre_test_2025"]
+
+data_Exp2 <- data_Exp2[plant_unique_id != "rep2_2025_29" | plant_unique_id != "rep2_2025_43" | plant_unique_id != "rep2_2025_39"] # omit plants where heart start was not noted
+
+data_Exp2 <- data_Exp2[plant_unique_id != "rep1_2025_20" & plant_unique_id != "rep1_2025_21" & plant_unique_id != "rep2_2025_4" & plant_unique_id != "rep2_2025_10" & plant_unique_id != "rep2_2025_33" & plant_unique_id != "rep2_2025_41"] # omit plants where the predator was lost or died during the experiment
+
+data_Exp2 <- data_Exp2[plant_unique_id != "rep1_2025_1"] # omit plant where C. maculata pre-pupated (unclear when it stopped feeding)
+
+data_Exp2 <- data_Exp2[plant_unique_id != "rep1_2025_13"] # omit plant with strange heart morphology and substantially more leaves than the others
+
+data_Exp2 <- data_Exp2[plant_unique_id != "rep2_2025_1" & plant_unique_id != "rep2_2025_6" & plant_unique_id != "rep2_2025_18"] # omit plants with C maculata that were 3rd instar instead of 4th due to lack of 4th instar larvae (inadequate oviposition in rearing)
+
+### RELABEL COLUMNS AND ADD NEW COLUMNS ###
+setnames(data_Exp2, "treatment_desc", "predator")
+setnames(data_Exp2, "leaves_only", "leaf_number")
+
+data_Exp2 <- data_Exp2[predator == "control_before", predator := "baseline"]
+data_Exp2 <- data_Exp2[predator == "control_after", predator := "control"]
+
+data_Exp2 <- data_Exp2[, total_aphids := (apterae_nymphs + alates)]
+
+data_Exp2 <- data_Exp2[, heart_start_leaf := leaf_number[which.max(heart_start)],
+  by = .(plant_unique_id)
+]
+data_Exp2 <- data_Exp2[, leaf_relative := leaf_number - heart_start_leaf, by = .(plant_unique_id)]
+
+data_Exp2$predator <- factor(data_Exp2$predator, levels = c("control", "baseline", "H_axyridis", "C_maculata", "E_americanus"), ordered = FALSE)
+
+predators_Exp2 <- data_Exp2[predator_location_code == "1" | predator_location_code == "3"] # take only predators with known retrieval locations
+predators_Exp2 <- predators_Exp2[architecture == "heart" | architecture == "outer"]
+data_Exp2_trts <- data_Exp2[predator != "baseline"]
+data_Exp2_trts <- droplevels(data_Exp2_trts) # drop baseline from the level list
+
+### CREATE SUMMARY DATA ###
+
+# create summary data table by plant: predator location, id, and mass (take "max" value for all)
+# the summary includes only the aphids on numbered leaves on the plant, not in the cylinder or on the soil
+
+summary_Exp2 <- data_Exp2[leaves_code == 1, .(
+  apterae_nymphs = sum(apterae_nymphs),
+  alates = sum(alates),
+  total_aphids = sum(total_aphids),
+  rep = rep,
+  predator = predator,
+  total_leaves = max(leaf_number),
+  heart_start_leaf = heart_start_leaf
+),
+by = c("plant_unique_id")
+]
+
+summary_Exp2$predator <- factor(summary_Exp2$predator, levels = c("baseline", "control", "H_axyridis", "C_maculata", "E_americanus"), ordered = TRUE)
+summary_Exp2 <- unique(summary_Exp2) # remove duplicate rows
+```
+
+```{r Exp2-aphid-abundance-plot}
+aphids_boxplot_Exp2_alltrts <- ggplot(
+  summary_Exp2,
+  aes(
+    x = predator,
+    y = total_aphids,
+    fill = predator
+  )
+) +
+  geom_boxplot() +
+  stat_summary(fun = "mean", geom = "point", shape = 23, size = 3, colour = "white", fill = "black") +
+  scale_fill_discrete("Predator", labels = labels_complete, type = palette_5) +
+  scale_x_discrete(labels = labels_complete) +
+  ylab("") +
+  xlab("") +
+  coord_cartesian(ylim = c(0, 650)) +
+  theme(legend.position = "none", axis.text.x = element_blank(), axis.ticks.x = element_blank())
+
+aphids_boxplot_Exp2_alltrts
+```
+
+
+```{r Exp2-predator-location-plots}
+pred_leaf_rel_boxplot_Exp2 <- ggplot(
+  predators_Exp2[leaf_relative != "NA"],
+  aes(
+    x = predator,
+    y = leaf_relative,
+    fill = predator
+  )
+) +
+  geom_boxplot() +
+  stat_summary(fun = "mean", geom = "point", shape = 23, size = 4, colour = "white", fill = "black") +
+  xlab("") +
+  ylab("") +
+  scale_fill_discrete("Predator species", labels = labels_pred, type = palette_predators) +
+  scale_x_discrete(labels = labels_pred) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  coord_cartesian(ylim = c(-10, 15)) +
+  annotate(geom = "text", x = 2, y = c(14), label = c("n.s.")) +
+  annotate(geom = "segment", x = 1, xend = 3, y = 13, yend = ) +
+  theme(legend.text = element_markdown(), axis.text.x = element_blank(), axis.ticks.x = element_blank(), legend.position = "none")
+
+pred_leaf_rel_boxplot_Exp2
+```
+
+```{r predator-leaf-anova}
+leaf_rel_anova <- Anova(mod = lm(leaf_relative ~ predator, data = predators_Exp2), type = 2)
+plot(lm(leaf_relative ~ predator, data = predators_Exp2)) # normality assumption is violated and samples sizes are small; use a Kruskall-Wallis test
+kruskal.test(leaf_relative ~ predator, data = predators_Exp2)
+```
+
+```{r Exp2-predator-mass-increase}
+mass_data_Exp2 <- predators_Exp2[, mass_increase := (predator_mass_after - predator_mass_before)]
+mass_data_Exp2 <- mass_data_Exp2[, mass_increase_mg_round := round(mass_increase * 1000, digits = 1)] # unit conversion to mg
+
+mass_data_Exp2 <- mass_data_Exp2[, mass_percent_inc := round((((predator_mass_after - predator_mass_before) / predator_mass_before) * 100), digits = 0)]
+
+mass_inc_plot_Exp2 <- ggplot(
+  mass_data_Exp2,
+  aes(
+    x = predator,
+    y = mass_percent_inc,
+    fill = predator
+  )
+) +
+  geom_boxplot() +
+  stat_summary(fun = "mean", geom = "point", shape = 23, size = 4, colour = "white", fill = "black") +
+  scale_fill_discrete("Predator", type = palette_predators) +
+  scale_x_discrete(labels = labels_pred) +
+  coord_cartesian(ylim = c(0, 450)) +
+  ylab("% mass increase") +
+  xlab("") +
+  theme(legend.text = element_markdown(), axis.text.x = element_blank(), axis.ticks.x = element_blank())
+
+mass_inc_plot_Exp2
+
+mass_data_Exp2 <- mass_data_Exp2[, mass_before_mg := 1000 * predator_mass_before]
+mass_data_Exp2[, .(mean_mass = mean(mass_before_mg), standard_deviation = sd(mass_before_mg)), by = c("predator")]
+```
+
+The E. americanus that had the largest % mass increase gained a total amount of mass in line with what the other E. americanus larvae gained. However, they were smaller when the experiment started.
+
+
+Just like for the GAM above, this code chunk is not included by default in a run of this file as it takes a long time, but it must be run on first use.
+```{r GAM-Exp2-aphid-density-per-leaf-by-predator-treatment}
+GAM_Exp2_temporal <- gam(total_aphids ~ predator + s(leaf_relative, k = 21) + s(leaf_relative, k = 21, by = predator) + s(rep, bs = "re") + s(plant_unique_id, bs = "re"), family = nb, data = data_Exp2_trts[leaf_number != "NA" & heart_start != "NA"], method = "REML", optimizer = "efs") 
+gam.check(GAM_Exp2_temporal)
+model.check(GAM_Exp2_temporal)
+summary(GAM_Exp2_temporal)
+
+avg_comp_Exp2 <- avg_comparisons(GAM_Exp2_temporal, type = "response", comparison = "ratio", variables = list(predator = "pairwise"), by = "leaf_relative", exclude = "s(plant_id)", hypothesis = 1)
+avg_comp_Exp2_DT <- as.data.table(avg_comp_Exp2)
+```
+
+```{r GAM_Exp2-plots-and-analysis}
+GAM_Exp2_predictions_plot <- plot_predictions(GAM_Exp2_temporal, condition = c("leaf_relative", "predator"), type = "response", points = 0.4) +
+  scale_colour_manual(values = palette_4, labels = labels_trt) +
+  scale_fill_manual(values = palette_4) +
+  labs(colour = "Treatment") +
+  xlab("Relative leaf number") +
+  ylab("Aphids per leaf") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  guides(fill = "none") +
+  theme(legend.position = "none") +
+  coord_cartesian(ylim = c(0, 175), xlim = c(-10, 18)) +
+  scale_x_continuous(breaks = c(-10, -5, 0, 5, 10, 15))
+
+GAM_Exp2_predictions_plot
+```
+
+```{r avg-comparison-plots-Exp2}
+### Comparisons of each predator vs the control in left column; comparisons of each predator vs each other predator in right column. C. maculata in top row, H. axyridis in middle row, E americanus in bottom row. Line = estimate for ratio between the two treatments, grey-shaded ribbon = 95% CI, cyan box = p < 0.05 in avg_comparisons test (see table written to Excel workbook below). ###
+
+avg_comp_Exp2_DT[contrast == "mean(H_axyridis) / mean(control)" & p.value < 0.05]
+# significant zones in terms of leaf_relative: -2 to 3 inclusive
+
+haxy_vs_ctrl_Exp2 <- ggplot(
+  avg_comp_Exp2_DT[contrast == "mean(H_axyridis) / mean(control)"],
+  aes(x = leaf_relative, y = estimate)
+) +
+  geom_line(linewidth = 1) +
+  geom_ribbon(aes(ymin = conf.low, ymax = conf.high), alpha = 0.3) +
+  geom_hline(yintercept = 1, linetype = "dashed") +
+  ggtitle("A) *H. axyridis* / Control") +
+  annotate(xmin = c(-2.5), xmax = c(3.5), ymin = -Inf, ymax = Inf, fill = "cyan", alpha = 0.2, geom = "rect") +
+  geom_vline(xintercept = c(-2.5, 3.5), linetype = "dotted") +
+  xlab("") +
+  ylab("Ratio of aphids per leaf") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  theme(plot.title = element_markdown(hjust = 0.05))
+
+
+avg_comp_Exp2_DT[contrast == "mean(C_maculata) / mean(H_axyridis)" & p.value < 0.05] # significant zones at leaf_relative 9-13
+
+cmac_vs_haxy_Exp2 <- ggplot(
+  avg_comp_Exp2_DT[contrast == "mean(C_maculata) / mean(H_axyridis)"],
+  aes(x = leaf_relative, y = estimate)
+) +
+  geom_line(linewidth = 1) +
+  geom_ribbon(aes(ymin = conf.low, ymax = conf.high), alpha = 0.3) +
+  geom_hline(yintercept = 1, linetype = "dashed") +
+  ggtitle("B) *C. maculata* / *H. axyridis*") +
+  annotate(xmin = c(8.5), xmax = c(13.5), ymin = -Inf, ymax = Inf, fill = "cyan", alpha = 0.2, geom = "rect") +
+  geom_vline(xintercept = c(8.5, 13.5), linetype = "dotted") +
+  ylab("") +
+  xlab("") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  theme(plot.title = element_markdown(hjust = 0.05))
+
+
+avg_comp_Exp2_DT[contrast == "mean(C_maculata) / mean(control)" & p.value < 0.05]
+# significant zones in terms of leaf_relative: -2 to 1 inclusive
+
+cmac_vs_ctrl_Exp2 <- ggplot(
+  avg_comp_Exp2_DT[contrast == "mean(C_maculata) / mean(control)"],
+  aes(x = leaf_relative, y = estimate)
+) +
+  geom_line(linewidth = 1) +
+  geom_ribbon(aes(ymin = conf.low, ymax = conf.high), alpha = 0.3) +
+  geom_hline(yintercept = 1, linetype = "dashed") +
+  ggtitle("C) *C. maculata* / Control") +
+  annotate(xmin = c(-2.5), xmax = c(1.5), ymin = -Inf, ymax = Inf, fill = "cyan", alpha = 0.2, geom = "rect") +
+  geom_vline(xintercept = c(-2.5, 1.5), linetype = "dotted") +
+  xlab("") +
+  ylab("Ratio of aphids per leaf") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  theme(plot.title = element_markdown(hjust = 0.05))
+
+avg_comp_Exp2_DT[contrast == "mean(E_americanus) / mean(C_maculata)" & p.value < 0.05] # significant zones at leaf_relative -5 to -1, 3 to 7
+
+eame_vs_cmac_Exp2 <- ggplot(
+  avg_comp_Exp2_DT[contrast == "mean(E_americanus) / mean(C_maculata)"],
+  aes(x = leaf_relative, y = estimate)
+) +
+  geom_line(linewidth = 1) +
+  geom_ribbon(aes(ymin = conf.low, ymax = conf.high), alpha = 0.3) +
+  geom_hline(yintercept = 1, linetype = "dashed") +
+  ggtitle("D) *E. americanus* / *C. maculata*") +
+  annotate(xmin = c(-5.5, 2.5), xmax = c(-0.5, 7.5), ymin = -Inf, ymax = Inf, fill = "cyan", alpha = 0.2, geom = "rect") +
+  geom_vline(xintercept = c(-5.5, -0.5, 2.5, 7.5), linetype = "dotted") +
+  ylab("") +
+  xlab("Relative leaf number") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  theme(plot.title = element_markdown(hjust = 0.05))
+
+avg_comp_Exp2_DT[contrast == "mean(E_americanus) / mean(control)" & p.value < 0.05]
+# significant zones in terms of leaf_relative: -6 to -3 and 0 to 8, inclusive
+eame_vs_ctrl_Exp2 <- ggplot(
+  avg_comp_Exp2_DT[contrast == "mean(E_americanus) / mean(control)"],
+  aes(x = leaf_relative, y = estimate)
+) +
+  geom_line(linewidth = 1) +
+  geom_ribbon(aes(ymin = conf.low, ymax = conf.high), alpha = 0.3) +
+  geom_hline(yintercept = 1, linetype = "dashed") +
+  ggtitle("E) *E. americanus* / Control") +
+  annotate(xmin = c(-6.5, -0.5), xmax = c(-2.5, 8.5), ymin = -Inf, ymax = Inf, fill = "cyan", alpha = 0.2, geom = "rect") +
+  geom_vline(xintercept = c(-6.5, -2.5, -0.5, 8.5), linetype = "dotted") +
+  xlab("Relative leaf number") +
+  ylab("Ratio of aphids per leaf") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  theme(plot.title = element_markdown(hjust = 0.05))
+
+avg_comp_Exp2_DT[contrast == "mean(E_americanus) / mean(H_axyridis)" &
+  p.value < 0.05] # significant zones at leaf_relative -7 to -1, 4 to 13 inclusive
+
+eame_vs_haxy_Exp2 <- ggplot(
+  avg_comp_Exp2_DT[contrast == "mean(E_americanus) / mean(H_axyridis)"],
+  aes(x = leaf_relative, y = estimate)
+) +
+  geom_line(linewidth = 1) +
+  geom_ribbon(aes(ymin = conf.low, ymax = conf.high), alpha = 0.3) +
+  geom_hline(yintercept = 1, linetype = "dashed") +
+  ggtitle("F) *E. americanus* / *H. axyridis*") +
+  annotate(xmin = c(-7.5, 3.5), xmax = c(-0.5, 13.5), ymin = -Inf, ymax = Inf, fill = "cyan", alpha = 0.2, geom = "rect") +
+  geom_vline(xintercept = c(-7.5, -0.5, 3.5, 13.5), linetype = "dotted") +
+  xlab("") +
+  ylab("") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  theme(plot.title = element_markdown(hjust = 0.05))
+```
+
+Just like for the Exp1 GAM comparisons figures, the rectangles in the comparison plots are specified so as to be centered on the start/endpoints and extends to 0.5 between the value and the next larger/smaller value, like geom_tile does for discrete values.
+
+## **Both Exp 1 and Exp 2** ##
+```{r figures for baseline}
+GAM_baseline_Exp1 <- gam(total_aphids ~ s(leaf_relative, k = 15) + s(temporal_rep_unique, bs = "re") + s(plant_id, bs = "re"), family = nb, data = data_Exp1[predator == "baseline"])
+
+baseline_prediction_Exp1 <- plot_predictions(GAM_baseline_Exp1, condition = c("leaf_relative", "predator"), type = "response", points = 0.4) +
+  scale_colour_manual(values = "#21908CFF", guide = "none") +
+  scale_fill_manual(values = "#21908CFF", guide = "none") +
+  xlab("") +
+  ylab("Aphids per leaf") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  ggtitle("Experiment 1") +
+  coord_cartesian(ylim = c(0, 175), xlim = c(-12.5, 15)) +
+  scale_x_continuous(breaks = c(-10, -5, 0, 5, 10, 15)) +
+  theme(plot.title = element_text(hjust = 0.05))
+
+GAM_baseline_Exp2 <- gam(total_aphids ~ s(leaf_relative) + s(rep, bs = "re") + s(plant_unique_id, bs = "re"), family = nb, data = data_Exp2[predator == "baseline"])
+
+baseline_prediction_Exp2 <- plot_predictions(GAM_baseline_Exp2, condition = c("leaf_relative", "predator"), type = "response", points = 0.4) +
+  scale_colour_manual(values = "#21908CFF", guide = "none") +
+  scale_fill_manual(values = "#21908CFF", guide = "none") +
+  xlab("Relative leaf number") +
+  ylab("Aphids per leaf") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  ggtitle("Experiment 2") +
+  coord_cartesian(ylim = c(0, 175), xlim = c(-12.5, 15)) +
+  scale_x_continuous(breaks = c(-10, -5, 0, 5, 10, 15)) +
+  theme(plot.title = element_text(hjust = 0.05))
+```
+
+**Assemble and save figures in high resolution**
+
+```{r assemble-and-save-plots-for-manuscript}
+### FOR THE MAIN MANUSCRIPT ###
+theme_update(plot.title = element_text(size = 12))
+
+### baseline number of aphids before adding predators
+baseline_prediction_plots <- (baseline_prediction_Exp1 / baseline_prediction_Exp2)
+ggsave(baseline_prediction_plots, file = here("Output", "Figure_4.tiff"), width = 16, height = 18, units = "cm", dpi = 1000)
+
+# Aphids per plant including baseline
+aphids_boxplots_alltrts <- ((aphids_boxplot_Exp1_alltrts + theme(legend.position = "none") + ggtitle("  Experiment 1")) + (aphids_boxplot_Exp2_alltrts + ggtitle("Experiment 2"))) / aphids_boxplot_legend + plot_layout(heights = c(7, 1))
+ggsave(aphids_boxplots_alltrts, file = here("Output", "Figure_5.tiff"), width = 16, height = 14, units = "cm", dpi = 1000)
+
+# Exp1 predator retrieval location boxplot with Games-Howell test letters and Exp2 predator retrieval location boxplot with Games-Howell test letters
+pred_rel_leaf_boxplots <- ((pred_leaf_rel_boxplot_Exp1 + theme(legend.position = "none") + ggtitle("  Experiment 1")) + (pred_leaf_rel_boxplot_Exp2 + ggtitle("Experiment 2"))) / pred_leaf_rel_boxplot_legend + plot_layout(heights = c(7, 1))
+
+ggsave(pred_rel_leaf_boxplots, file = here("Output", "Figure_3.tiff"), height = 14, width = 16, units = "cm", dpi = 1000)
+
+# Exp1 and Exp2 aphid distribution model predictions plots
+GAM_prediction_plots_Exp1_temporal <- (GAM_Exp1_predictions_plot_temporal + theme(legend.position = "none") + ggtitle("  Experiment 1")) / (GAM_Exp2_predictions_plot + ggtitle("  Experiment 2")) / predictions_plot_temporal_legend + plot_layout(heights = c(8, 8, 1))
+
+ggsave(GAM_prediction_plots_Exp1_temporal, file = here("Output", "Figure_6.tiff"), width = 16, height = 18, units = "cm", dpi = 1000)
+
+# Exp 1 comparison plots. line = ratio estimate, ribbon = 95% CI, blue boxes = statistically significant difference from 1 (i.e. equality), p < 0.05
+# Wald tests with uncertainty calculated using the delta method
+
+all_comparisons_Exp1 <- ((haxy_vs_ctrl_Exp1 + coord_cartesian(ylim = c(-0.1, 5.5))) + (cmac_vs_haxy_Exp1 + coord_cartesian(ylim = c(-0.1, 5.5)))) / ((cmac_vs_ctrl_Exp1 + coord_cartesian(ylim = c(-0.1, 5.5))) + (eame_vs_cmac_Exp1 + coord_cartesian(ylim = c(-0.1, 5.5)))) / ((eame_vs_ctrl_Exp1 + coord_cartesian(ylim = c(-0.1, 5.5))) + eame_vs_haxy_Exp1 + coord_cartesian(ylim = c(-0.1, 5.5)))
+
+ggsave(all_comparisons_Exp1, file = here("Output", "Figure_7.tiff"), width = 18, height = 21, units = "cm", dpi = 1000)
+
+# Exp2 comparison plots: line = ratio estimate, ribbon = 95% CI, blue boxes = statistically significant difference from 1 (i.e. equality), p < 0.05
+# Wald tests with uncertainty calculated using the delta method
+all_comparisons_Exp2 <- (haxy_vs_ctrl_Exp2 + coord_cartesian(ylim = c(-0.1, 10)) + (cmac_vs_haxy_Exp2 + coord_cartesian(ylim = c(-0.1, 10)))) / (cmac_vs_ctrl_Exp2 + coord_cartesian(ylim = c(-0.1, 10)) + (eame_vs_cmac_Exp2 + coord_cartesian(ylim = c(-0.1, 10)))) / ((eame_vs_ctrl_Exp2 + coord_cartesian(ylim = c(-0.1, 25))) + eame_vs_haxy_Exp2 + coord_cartesian(ylim = c(-0.1, 10)))
+ggsave(all_comparisons_Exp2, file = here("Output", "Figure_8.tiff"), width = 18, height = 21, units = "cm", dpi = 1000)
+
+### FOR THE APPENDIX ###
+
+# Exp1 and Exp2 plots of % mass increase in the predators
+mass_inc_plots <- ((mass_inc_plot_Exp1 + theme(legend.position = "none") + ggtitle("  Experiment 1")) + (mass_inc_plot_Exp2 + theme(legend.position = "none") + ggtitle("  Experiment 2"))) / mass_inc_plot_legend + plot_layout(heights = c(7, 1))
+ggsave(mass_inc_plots, file = here("Output", "Figure_S2.tiff"), height = 12, width = 16, units = "cm", dpi = 1000)
+```
+
+## **Other data analysis and file exports** ##
+
+**Export comparisons to tables for appendix**
+```{r export-avg-comparisons-tables}
+avg_comparisons_wb <- createWorkbook()
+addWorksheet(avg_comparisons_wb, "Exp1")
+addWorksheet(avg_comparisons_wb, "Exp2")
+
+writeData(avg_comparisons_wb, "Exp1", avg_comp_Exp1_temporal_DT)
+writeData(avg_comparisons_wb, "Exp2", avg_comp_Exp2_DT)
+
+# highlight cells where p < 0.05, corresponding with cyan boxes in the figures
+conditionalFormatting(avg_comparisons_wb, "Exp1", cols = 7, rows = 2:163, rule = "< 0.05")
+conditionalFormatting(avg_comparisons_wb, "Exp2", cols = 7, rows = 2:127, rule = " < 0.05")
+saveWorkbook(avg_comparisons_wb, file = here("Output", "avg_comparisons_wb_11-Aug-2026.xlsx"), overwrite = TRUE)
+```
